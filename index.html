@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Llion - track your llion.</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
@@ -17,6 +17,7 @@
 </div>
 
 <div class="wrap">
+  <div class="ptr-indicator" id="ptr-indicator"><div class="spin-sm"></div><span id="ptr-txt">Pull to refresh</span></div>
   <div class="topbar">
     <div>
       <div class="brand">LLION</div>
@@ -34,6 +35,9 @@
           <button class="currency-dd-item" id="currency-opt-php" type="button" data-currency="PHP">PHP</button>
         </div>
       </div>
+        <button class="privacy-btn" id="privacy-btn" onclick="toggleHideBalances()" aria-label="Hide balances" title="Hide balances">
+          <span class="ic" id="privacy-ic"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg></span>
+        </button>
         <button class="refresh-btn" id="refresh-btn" onclick="refreshAll()" aria-label="Refresh data" title="Refresh">
           <span class="btn-txt">Refresh</span>
           <span class="ic"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg></span>
@@ -50,7 +54,7 @@
     <div class="goal-row">
       <button class="goal-edit-btn" onclick="openGoalModal()">
         <span class="goal-lbl" id="goal-label">Goal</span>
-        <span class="edit-hint">&#9998;</span>
+        <span class="edit-hint"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5 -1l9.5 -9.5a2.121 2.121 0 0 0 -3 -3l-9.5 9.5l-1 4.5"/><path d="M13.5 6.5l3 3"/></svg></span>
       </button>
       <div class="goal-pct" id="goal-pct">0%</div>
     </div>
@@ -145,6 +149,7 @@
     <div class="settings-section">
       <div class="field-lbl">Save Data</div>
       <div class="settings-note">Export your accounts and settings to a file, then import on another device.</div>
+      <div class="settings-backup-status" id="settings-backup-status">Last backup: Never</div>
       <button class="btn-ok" onclick="exportSettingsData()">Export Backup</button>
       <label class="btn-ok settings-import-btn" for="settings-import-file">Import Backup</label>
       <input id="settings-import-file" type="file" accept="application/json,.json" hidden>
@@ -153,7 +158,7 @@
     <div class="settings-section">
       <div class="field-lbl">Credits</div>
       <div class="settings-credit"><strong>Llion - track your llion.</strong></div>
-      <div class="settings-note"> Version: v1.0.10 <br>by Zese07</div>
+      <div class="settings-note"> Version: v1.0.11 <br>by Zese07</div>
     </div>
   </div>
 </div>
@@ -311,6 +316,11 @@
       <button class="act-chip selected" id="act-adjust" onclick="selectValueEditAction('adjust')">Adjust</button>
       <button class="act-chip" id="act-income" onclick="selectValueEditAction('income')">Add Income</button>
       <button class="act-chip" id="act-expense" onclick="selectValueEditAction('expense')">Add Expense</button>
+      <button class="act-chip" id="act-transfer" onclick="selectValueEditAction('transfer')" style="display:none">Transfer</button>
+    </div>
+    <div id="value-transfer-wrap" style="display:none">
+      <label class="field-lbl">Transfer To</label>
+      <select class="finput" id="value-transfer-target"></select>
     </div>
     <label class="field-lbl" id="value-amount-lbl">Amount ($)</label>
     <input class="finput" id="value-amount" placeholder="0.00" type="number" min="0" step="0.01">

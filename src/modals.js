@@ -1,7 +1,7 @@
 // ============================================================
 // WALLET LABELS — Wallet display-name helpers, rename-wallet modal
 // ============================================================
-function fmtGoal(){return currencySymbol(goalCurrency)+fmtUiNumber(goalValue,CURRENCY_DECIMALS,CURRENCY_DECIMALS);}
+function fmtGoal(){return currencySymbol(goalCurrency)+(hideBalances?'•••••':fmtUiNumber(goalValue,CURRENCY_DECIMALS,CURRENCY_DECIMALS));}
 function walletDisplayName(w){
   if(w?.type==='crypto') return String(w.name||'').trim() || 'DEX Wallet';
   if(w?.type==='cex') return String(w.name||'').trim() || 'CEX Wallet';
@@ -67,9 +67,27 @@ function confirmGoalUpdate(){
   closeGoalModal(); save(); render();
 }
 
+function renderBackupStatus(){
+  const el=document.getElementById('settings-backup-status');
+  if(!el) return;
+  if(!lastBackupAt || lastBackupAt<=0){
+    el.textContent='Last backup: Never (recommended)';
+    el.classList.add('warn');
+    return;
+  }
+  const days=Math.floor((Date.now()-lastBackupAt)/(24*60*60*1000));
+  el.textContent=`Last backup: ${fmtUpdatedAt(lastBackupAt)}`;
+  el.classList.toggle('warn', days>=14);
+}
+function markBackupDone(ts=Date.now()){
+  lastBackupAt=ts;
+  localStorage.setItem(LAST_BACKUP_AT_KEY,String(lastBackupAt));
+  renderBackupStatus();
+}
 function openSettingsModal(){
   const fileInput=document.getElementById('settings-import-file');
   if(fileInput) fileInput.value='';
+  renderBackupStatus();
   document.getElementById('settingsOverlay').classList.add('open');
 }
 function closeSettingsModal(){
@@ -117,6 +135,8 @@ function makeBackupPayload(){
       pnlHistory,
       pnlAccountHistory,
       pnlDayOpenAccountHistory,
+      pnlCashflowHistory,
+      pnlAccountCashflowHistory,
       displayCurrency,
       collapsed:[...collapsed],
       cgPriceCache:CG_PRICE_CACHE,
@@ -133,6 +153,7 @@ function exportSettingsData(){
     exportSettingsDataNative(filename,jsonText)
       .then((handled)=>{
         if(handled){
+          markBackupDone();
           openStatusModal('Success','Backup exported successfully.');
           return;
         }
@@ -145,6 +166,7 @@ function exportSettingsData(){
         a.click();
         a.remove();
         setTimeout(()=>URL.revokeObjectURL(url),1000);
+        markBackupDone();
         showExportSuccessAfterSaveInteraction();
       })
       .catch(()=>{
@@ -202,6 +224,8 @@ function parseBackupData(raw){
   const nextPnl=src.pnlHistory && typeof src.pnlHistory==='object' ? src.pnlHistory : {};
   const nextPnlByAcc=src.pnlAccountHistory && typeof src.pnlAccountHistory==='object' ? src.pnlAccountHistory : {};
   const nextPnlDayOpenByAcc=src.pnlDayOpenAccountHistory && typeof src.pnlDayOpenAccountHistory==='object' ? src.pnlDayOpenAccountHistory : {};
+  const nextPnlCashflow=src.pnlCashflowHistory && typeof src.pnlCashflowHistory==='object' ? src.pnlCashflowHistory : {};
+  const nextPnlAccCashflow=src.pnlAccountCashflowHistory && typeof src.pnlAccountCashflowHistory==='object' ? src.pnlAccountCashflowHistory : {};
   const nextCurrency=String(src.displayCurrency||'USD').toUpperCase();
   const nextCollapsed=Array.isArray(src.collapsed) ? src.collapsed : [];
   const nextCgPrice=src.cgPriceCache && typeof src.cgPriceCache==='object' ? src.cgPriceCache : {};
@@ -215,6 +239,8 @@ function parseBackupData(raw){
     pnlHistory:nextPnl,
     pnlAccountHistory:nextPnlByAcc,
     pnlDayOpenAccountHistory:nextPnlDayOpenByAcc,
+    pnlCashflowHistory:nextPnlCashflow,
+    pnlAccountCashflowHistory:nextPnlAccCashflow,
     displayCurrency:DISPLAY_CURRENCIES.includes(nextCurrency) ? nextCurrency : 'USD',
     collapsed:nextCollapsed,
     cgPriceCache:nextCgPrice,
@@ -239,6 +265,8 @@ async function importSettingsData(ev){
     pnlHistory=next.pnlHistory;
     pnlAccountHistory=next.pnlAccountHistory;
     pnlDayOpenAccountHistory=next.pnlDayOpenAccountHistory;
+    pnlCashflowHistory=next.pnlCashflowHistory;
+    pnlAccountCashflowHistory=next.pnlAccountCashflowHistory;
     displayCurrency=next.displayCurrency;
     CG_PRICE_CACHE=next.cgPriceCache;
     CEX_SYMBOL_CACHE=next.cgSymbolCache;
@@ -253,11 +281,14 @@ async function importSettingsData(ev){
     localStorage.setItem('llion_pnl_history',JSON.stringify(pnlHistory));
     localStorage.setItem(PNL_ACCOUNT_HISTORY_KEY,JSON.stringify(pnlAccountHistory));
     localStorage.setItem(PNL_DAY_OPEN_ACCOUNT_HISTORY_KEY,JSON.stringify(pnlDayOpenAccountHistory));
+    localStorage.setItem(PNL_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlCashflowHistory));
+    localStorage.setItem(PNL_ACCOUNT_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlAccountCashflowHistory));
     localStorage.setItem('llion_display_currency',displayCurrency);
     localStorage.setItem('llion_collapsed',JSON.stringify([...collapsed]));
     localStorage.setItem('llion_cg_price_cache',JSON.stringify(CG_PRICE_CACHE));
     localStorage.setItem('llion_cg_symbol_cache',JSON.stringify(CEX_SYMBOL_CACHE));
     markDataUpdated();
+    markBackupDone();
 
     render();
     closeSettingsModal();
@@ -333,8 +364,36 @@ function openValueEditModal({title,sub,current,kind,accId,walletId,tokId=null}){
   document.getElementById('value-amount').value=initialInputValue;
   document.getElementById('value-amount-lbl').textContent=isCexToken?'Total Tokens':`New Total (${currencySymbol(activeCurrency)})`;
   actionGrid.style.display=isCexToken?'none':'grid';
-  ['adjust','income','expense'].forEach(a=>{
-    document.getElementById('act-'+a).classList.toggle('selected', a==='adjust');
+  const transferBtn=document.getElementById('act-transfer');
+  const transferWrap=document.getElementById('value-transfer-wrap');
+  const transferSel=document.getElementById('value-transfer-target');
+  const otherManuals=[];
+  if(kind==='manual'){
+    accounts.forEach(a=>{
+      (a.wallets||[]).forEach(mw=>{
+        if(mw.type==='manual' && (a.id!==accId || mw.id!==walletId)){
+          otherManuals.push({accId:a.id,accName:a.name,walletId:mw.id,walletName:mw.name});
+        }
+      });
+    });
+  }
+  const hasTransfer=otherManuals.length>0;
+  actionGrid.classList.toggle('has-transfer',hasTransfer);
+  if(transferBtn) transferBtn.style.display=hasTransfer?'block':'none';
+  if(transferWrap) transferWrap.style.display='none';
+  if(transferSel){
+    transferSel.innerHTML='<option value="">Select destination wallet...</option>';
+    otherManuals.forEach(m=>{
+      const opt=document.createElement('option');
+      opt.value=`${m.accId}:${m.walletId}`;
+      opt.textContent=`${m.accName} - ${m.walletName}`;
+      transferSel.appendChild(opt);
+    });
+    transferSel.value='';
+  }
+  ['adjust','income','expense','transfer'].forEach(a=>{
+    const btn=document.getElementById('act-'+a);
+    if(btn) btn.classList.toggle('selected', a==='adjust');
   });
   checkValueEditReady();
   document.getElementById('valueEditOverlay').classList.add('open');
@@ -371,6 +430,9 @@ function openCexTokenValueModal(accId,walletId,tokId){
 function closeValueEditModal(){
   document.getElementById('valueEditOverlay').classList.remove('open');
   document.getElementById('value-action-grid').style.display='grid';
+  document.getElementById('value-action-grid').classList.remove('has-transfer');
+  const transferWrap=document.getElementById('value-transfer-wrap');
+  if(transferWrap) transferWrap.style.display='none';
   pendingValueEdit=null;
   selectedValueEditAction='adjust';
 }
@@ -380,12 +442,17 @@ function selectValueEditAction(action){
   const activeCurrency=pendingValueEdit?.kind==='manual'
     ? (pendingValueEdit?.currency||displayCurrency)
     : displayCurrency;
-  ['adjust','income','expense'].forEach(a=>{
-    document.getElementById('act-'+a).classList.toggle('selected', a===action);
+  ['adjust','income','expense','transfer'].forEach(a=>{
+    const btn=document.getElementById('act-'+a);
+    if(btn) btn.classList.toggle('selected', a===action);
   });
+  const transferWrap=document.getElementById('value-transfer-wrap');
+  if(transferWrap) transferWrap.style.display=action==='transfer'?'block':'none';
   document.getElementById('value-amount-lbl').textContent=action==='adjust'
     ? `New Amount (${currencySymbol(activeCurrency)})`
-    : `Amount (${currencySymbol(activeCurrency)})`;
+    : action==='transfer'
+      ? `Transfer Amount (${currencySymbol(activeCurrency)})`
+      : `Amount (${currencySymbol(activeCurrency)})`;
   if(action==='adjust' && pendingValueEdit){
     const initialInputValue=fmtUiInput(
       pendingValueEdit.kind==='manual'
@@ -398,7 +465,7 @@ function selectValueEditAction(action){
     const i=document.getElementById('value-amount');
     i.focus();
     i.select();
-  } else if((action==='income' || action==='expense') && pendingValueEdit){
+  } else if((action==='income' || action==='expense' || action==='transfer') && pendingValueEdit){
     document.getElementById('value-amount').value='0';
     const i=document.getElementById('value-amount');
     i.focus();
@@ -408,7 +475,12 @@ function selectValueEditAction(action){
 }
 function checkValueEditReady(){
   const amt=parseFloat(document.getElementById('value-amount').value);
-  document.getElementById('value-edit-ok').disabled=!(Number.isFinite(amt)&&amt>=0&&pendingValueEdit);
+  let ok=Number.isFinite(amt)&&amt>=0&&!!pendingValueEdit;
+  if(ok && selectedValueEditAction==='transfer'){
+    const targetVal=document.getElementById('value-transfer-target')?.value||'';
+    ok=amt>0 && targetVal.includes(':');
+  }
+  document.getElementById('value-edit-ok').disabled=!ok;
 }
 function applyValueEdit(){
   if(!pendingValueEdit)return;
@@ -432,26 +504,55 @@ function applyValueEdit(){
   const acc=accounts.find(a=>a.id===accId);const w=acc?.wallets.find(x=>x.id===walletId);
   if(!acc||!w)return;
 
-  if(kind==='manual' && w.type==='manual'){
-    ensureManualWalletShape(w);
-    const pendingCurrency=pendingValueEdit?.currency||displayCurrency;
-    const currentDisplay=Number.isFinite(num(pendingValueEdit?.currentDisplay))
-      ? pendingValueEdit.currentDisplay
-      : baseToCurrency(manualAmountToBase(w),pendingCurrency);
-    const manualNext=(selectedValueEditAction==='adjust')
-      ? (usedInitial ? currentDisplay : rawAmt)
-      : selectedValueEditAction==='income'
-        ? currentDisplay+rawAmt
-        : Math.max(0,currentDisplay-rawAmt);
-    w.amountCurrency=pendingCurrency;
-    w.amountValue=manualNext;
-    w.amount=currencyToBase(manualNext,pendingCurrency);
-  } else if(kind==='cex-token' && w.type==='cex'){
-    const t=w.toks?.find(x=>x.id===tokId);
-    if(!t)return;
-    t.qty=next;
+  if(kind==='manual' && w.type==='manual' && selectedValueEditAction==='transfer'){
+    const targetVal=document.getElementById('value-transfer-target')?.value||'';
+    const [tAccIdStr,tWalletIdStr]=targetVal.split(':');
+    const tAcc=accounts.find(a=>String(a.id)===tAccIdStr);
+    const tW=tAcc?.wallets.find(x=>String(x.id)===tWalletIdStr);
+    if(!tW || tW.type!=='manual' || rawAmt<=0) return;
+    withCashflowTracking(()=>{
+      ensureManualWalletShape(w);
+      ensureManualWalletShape(tW);
+      const pendingCurrency=pendingValueEdit?.currency||displayCurrency;
+      const currentDisplay=Number.isFinite(num(pendingValueEdit?.currentDisplay))
+        ? pendingValueEdit.currentDisplay
+        : baseToCurrency(manualAmountToBase(w),pendingCurrency);
+      const transferDisplay=Math.min(rawAmt,Math.max(0,currentDisplay));
+      const srcNext=Math.max(0,currentDisplay-transferDisplay);
+      w.amountCurrency=pendingCurrency;
+      w.amountValue=srcNext;
+      w.amount=currencyToBase(srcNext,pendingCurrency);
+
+      const transferBase=currencyToBase(transferDisplay,pendingCurrency);
+      const targetCurrency=tW.amountCurrency||pendingCurrency;
+      const targetAdd=baseToCurrency(transferBase,targetCurrency);
+      tW.amountCurrency=targetCurrency;
+      tW.amountValue=(num(tW.amountValue)||0)+targetAdd;
+      tW.amount=currencyToBase(tW.amountValue,targetCurrency);
+    });
   } else {
-    return;
+    withCashflowTracking(()=>{
+      if(kind==='manual' && w.type==='manual'){
+        ensureManualWalletShape(w);
+        const pendingCurrency=pendingValueEdit?.currency||displayCurrency;
+        const currentDisplay=Number.isFinite(num(pendingValueEdit?.currentDisplay))
+          ? pendingValueEdit.currentDisplay
+          : baseToCurrency(manualAmountToBase(w),pendingCurrency);
+        const manualNext=(selectedValueEditAction==='adjust')
+          ? (usedInitial ? currentDisplay : rawAmt)
+          : selectedValueEditAction==='income'
+            ? currentDisplay+rawAmt
+            : Math.max(0,currentDisplay-rawAmt);
+        w.amountCurrency=pendingCurrency;
+        w.amountValue=manualNext;
+        w.amount=currencyToBase(manualNext,pendingCurrency);
+      } else if(kind==='cex-token' && w.type==='cex'){
+        const t=w.toks?.find(x=>x.id===tokId);
+        if(!t)return;
+        t.qty=next;
+      }
+    });
+    if((kind!=='manual' || w.type!=='manual') && (kind!=='cex-token' || w.type!=='cex')) return;
   }
 
   closeValueEditModal();
@@ -720,14 +821,25 @@ function confirmAddWallet(){
       if(acc.wallets.find(w=>w.type==='crypto'&&w.addr.toLowerCase()===addr.toLowerCase()))return alert('Already added');
       const w={id:Date.now(),type:'crypto',name:'EVM',addr,nets:[],toks:[],scanning:true, chain:'evm'};
       acc.wallets.push(w); closeAddWalletType(); save(); render();
-      (async()=>{await scanNative(w);await fetchTokBals(w);w.scanning=false;w.lastScan=Date.now();save();render();})();
+      (async()=>{
+        await withCashflowTrackingAsync(async()=>{
+          await scanNative(w);
+          await fetchTokBals(w);
+        });
+        w.scanning=false;w.lastScan=Date.now();save();render();
+      })();
     } else if(selectedDexChain==='sol') {
       const addr=document.getElementById('cw-sol-addr').value.trim();
       if(!isValidSolAddress(addr)) return alert('Invalid Solana address');
       if(acc.wallets.find(w=>w.type==='crypto'&&w.addr===addr&&w.chain==='sol')) return alert('Already added');
       const w={id:Date.now(),type:'crypto',name:'SVM',addr,nets:[],toks:[],scanning:true, chain:'sol'};
       acc.wallets.push(w); closeAddWalletType(); save(); render();
-      (async()=>{await scanSolanaNative(w);w.scanning=false;w.lastScan=Date.now();save();render();})();
+      (async()=>{
+        await withCashflowTrackingAsync(async()=>{
+          await scanSolanaNative(w);
+        });
+        w.scanning=false;w.lastScan=Date.now();save();render();
+      })();
     }
   } else if(selectedWalletType==='manual'){
     const name=document.getElementById('mw-name').value.trim();
@@ -736,7 +848,9 @@ function confirmAddWallet(){
     const amountCurrency=displayCurrency;
     const amount=currencyToBase(amountValue,amountCurrency);
     const cat=getManualCat(selectedCat);
-    acc.wallets.push({id:Date.now(),type:'manual',name,cat:cat.id,lucide:cat.lucide,amount,amountValue,amountCurrency});
+    withCashflowTracking(()=>{
+      acc.wallets.push({id:Date.now(),type:'manual',name,cat:cat.id,lucide:cat.lucide,amount,amountValue,amountCurrency});
+    });
     closeAddWalletType(); save(); render();
   } else if(selectedWalletType==='cex'){
     const walletName=document.getElementById('mw-name').value.trim();
@@ -744,12 +858,14 @@ function confirmAddWallet(){
     const tok=pendingCexWalletToken;
     if(!tok||qty===null||qty<=0)return;
     CEXPRICES[tok.id]=tok.php||0;
-    acc.wallets.push({
-      id:uid(),
-      type:'cex',
-      name:walletName,
-      lucide:'building-2',
-      toks:[{id:uid(),sym:tok.sym,name:tok.name,cgid:tok.id,qty,php:tok.php||0}]
+    withCashflowTracking(()=>{
+      acc.wallets.push({
+        id:uid(),
+        type:'cex',
+        name:walletName,
+        lucide:'building-2',
+        toks:[{id:uid(),sym:tok.sym,name:tok.name,cgid:tok.id,qty,php:tok.php||0}]
+      });
     });
     closeAddWalletType(); save(); render();
   }
@@ -797,14 +913,12 @@ async function scanSolanaNative(w) {
     const cg = await fetchCgSimplePrices(['solana']);
     if (cg && Number.isFinite(cg['solana'])) PRICES['SOL'] = cg['solana'];
   }
-  // Only overwrite the saved balance when we actually got a positive number back.
-  // A failed fetch or a fetched zero both fall back to the last known value -
-  // that way a flaky RPC response never wipes out a real balance you already had.
-  if(sol===null || sol<=0){
+  // Only overwrite when the RPC succeeded; a failed fetch keeps the last known value.
+  if(fetchError || sol===null){
     w.nets = prevSol ? [prevSol] : [];
-    return sol!==null && !fetchError; // true if we legitimately confirmed a 0 balance
+    return false;
   }
-  w.nets=[{chain: 'Solana', sym: 'SOL', bal: sol, warning: fetchError ? 'Could not fetch balance' : undefined}];
+  w.nets = sol>0 ? [{chain: 'Solana', sym: 'SOL', bal: sol}] : [];
   return true;
 }
 
@@ -821,16 +935,13 @@ async function scanSolanaTokens(w){
     for(let attempt=0; attempt<2 && !ok; attempt++){
       try{
         const result = await solRpc('getTokenAccountsByOwner', [w.addr, {mint: t.addr}, {encoding: 'jsonParsed'}]);
-        const first = result?.value?.[0]?.account?.data?.parsed?.info?.tokenAmount;
-        const bal = first ? Number(first.uiAmount ?? first.uiAmountString ?? 0) : 0;
-        if(Number.isFinite(bal)){
-          // Only overwrite if we actually got a positive balance back - a fetched
-          // zero (or a missing token account) is treated the same as a failed
-          // fetch here and falls back to whatever was last saved, rather than
-          // wiping out a real balance because of one flaky/empty response.
-          if(bal>0) t.bal=bal;
-          else if(num(t.bal)===null) t.bal=0; // never had a value at all - init to 0
-          ok=true;
+        if(result !== undefined){
+          const first = result?.value?.[0]?.account?.data?.parsed?.info?.tokenAmount;
+          const bal = first ? Number(first.uiAmount ?? first.uiAmountString ?? 0) : 0;
+          if(Number.isFinite(bal)){
+            t.bal=bal;
+            ok=true;
+          }
         }
       }catch{ /* retry once, then move on and keep last known bal */ }
       if(!ok) await new Promise(r=>setTimeout(r,300));
@@ -854,7 +965,8 @@ function removeAccount(id){
   const acc=accounts.find(a=>a.id===id);if(!acc)return;
   openConfirmModal(`Delete account "${acc.name}"?`,'This will remove the account and every wallet inside it.','Delete account',()=>{
     rememberDeletedAccountName(acc);
-    accounts=accounts.filter(a=>a.id!==id);save();render();
+    withCashflowTracking(()=>{ accounts=accounts.filter(a=>a.id!==id); });
+    save();render();
   });
 }
 function removeWallet(accId,wId){
@@ -863,26 +975,30 @@ function removeWallet(accId,wId){
   if(acc.wallets.length<=1){
     openConfirmModal(`Delete account "${acc.name}"?`,'This is the last wallet in the account, so deleting it will remove the whole account.','Delete account',()=>{
       rememberDeletedAccountName(acc);
-      accounts=accounts.filter(a=>a.id!==accId);save();render();
+      withCashflowTracking(()=>{ accounts=accounts.filter(a=>a.id!==accId); });
+      save();render();
     });
     return;
   }
   openConfirmModal(`Delete wallet "${walletLabel(wallet)}"?`,`This will remove it from "${acc.name}".`,'Delete wallet',()=>{
-    acc.wallets=acc.wallets.filter(w=>w.id!==wId);save();render();
+    withCashflowTracking(()=>{ acc.wallets=acc.wallets.filter(w=>w.id!==wId); });
+    save();render();
   });
 }
 function removeTok(accId,wId,addr,chain){
   const acc=accounts.find(a=>a.id===accId);const w=acc?.wallets.find(x=>x.id===wId);if(!w)return;
   const token=(w.toks||[]).find(t=>t.addr===addr && t.chain===chain);if(!token)return;
   openConfirmModal(`Delete token "${token.sym}"?`,`This will remove ${token.name} from ${walletLabel(w)} in "${acc.name}".`,'Delete token',()=>{
-    w.toks=(w.toks||[]).filter(t=>!(t.addr===addr && t.chain===chain));save();render();
+    withCashflowTracking(()=>{ w.toks=(w.toks||[]).filter(t=>!(t.addr===addr && t.chain===chain)); });
+    save();render();
   });
 }
 function removeCexTok(accId,wId,tokId){
   const acc=accounts.find(a=>a.id===accId);const w=acc?.wallets.find(x=>x.id===wId);if(!w||w.type!=='cex')return;
   const token=(w.toks||[]).find(t=>t.id===tokId);if(!token)return;
   openConfirmModal(`Delete token "${token.name}"?`,`This will remove it from ${walletLabel(w)} in "${acc.name}".`,'Delete token',()=>{
-    w.toks=(w.toks||[]).filter(t=>t.id!==tokId);save();render();
+    withCashflowTracking(()=>{ w.toks=(w.toks||[]).filter(t=>t.id!==tokId); });
+    save();render();
   });
 }
 
@@ -1023,7 +1139,7 @@ async function lookupTok(contract){
       pendingTok = {sym: symbol, name, dec: decimals, bal, php, cgid, addr: mint, chain: 'Solana'};
       TPRICES[mint] = php;
       document.getElementById('tp-name').textContent = `${name} (${symbol})`;
-      const phpStr = php ? `<span class=\"hi\">\u20B1${fmtUiNumber(php,CURRENCY_DECIMALS,CURRENCY_DECIMALS)}</span> per token` : 'price not on CoinGecko';
+      const phpStr = php ? `<span class="hi">${fmt(php)}</span> per token` : 'price not on CoinGecko';
       document.getElementById('tp-detail').innerHTML = `Balance: <span class=\"hi\">${fmtUiNumber(bal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${symbol}</span><br>${phpStr}`;
       document.getElementById('tok-prev').classList.add('show');
       document.getElementById('tok-ok').disabled = false;
@@ -1047,7 +1163,7 @@ async function lookupTok(contract){
     pendingTok={sym:info.sym,name:info.name,dec:info.dec,bal:info.bal,php,cgid,addr:contract.toLowerCase(),chain:importChain};
     TPRICES[contract.toLowerCase()]=php;
     document.getElementById('tp-name').textContent=`${info.name} (${info.sym})`;
-    const phpStr=php?`<span class=\"hi\">\u20B1${fmtUiNumber(php,CURRENCY_DECIMALS,CURRENCY_DECIMALS)}</span> per token`:'price not on CoinGecko';
+    const phpStr=php?`<span class="hi">${fmt(php)}</span> per token`:'price not on CoinGecko';
     document.getElementById('tp-detail').innerHTML=`Balance: <span class=\"hi\">${fmtUiNumber(info.bal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${info.sym}</span><br>${phpStr}`;
     document.getElementById('tok-prev').classList.add('show');
     document.getElementById('tok-ok').disabled=false;
@@ -1071,7 +1187,8 @@ function confirmImport(){
       const targetAcc=accounts.find(a=>a.id===accId);const targetWallet=targetAcc?.wallets.find(x=>x.id===walletId);if(!targetWallet)return;
       if(!targetWallet.toks)targetWallet.toks=[];
       if(targetWallet.toks.find(t=>t.addr===token.addr&&t.chain===token.chain))return;
-      targetWallet.toks.push(token);save();render();
+      withCashflowTracking(()=>{ targetWallet.toks.push(token); });
+      save();render();
     },
     'primary'
   );
@@ -1175,7 +1292,7 @@ function confirmCexTokenImport(){
     ()=>{
       if((w.toks||[]).some(t=>(t.cgid&&t.cgid===tok.cgid)||String(t.sym||'').toUpperCase()===tok.sym)) return;
       CEXPRICES[tok.cgid]=tok.php;
-      w.toks=[...(w.toks||[]),tok];
+      withCashflowTracking(()=>{ w.toks=[...(w.toks||[]),tok]; });
       save();
       render();
     },

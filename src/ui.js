@@ -1,7 +1,10 @@
 // ============================================================
 // RENDER HELPERS — Small formatting/value helpers used while rendering rows
 // ============================================================
-function fmt(n){return moneySymbol()+fmtUiNumber(phpToDisplay(n),CURRENCY_DECIMALS,CURRENCY_DECIMALS);}
+function fmt(n){
+  if(hideBalances) return maskMoneyText();
+  return moneySymbol()+fmtUiNumber(phpToDisplay(n),CURRENCY_DECIMALS,CURRENCY_DECIMALS);
+}
 function short(addr){return addr.slice(0,5)+'...'+addr.slice(-4);}
 function fmtEach(price){return price>0?`${fmt(price)} each`:'price unavailable';}
 function renderPnlCell(prefix,data){
@@ -23,15 +26,19 @@ function renderPnlCell(prefix,data){
   vEl.className='pnl-val '+tone;
   pEl.className='pnl-pct '+tone;
 }
+function walletValue(w){
+  if(!w) return 0;
+  ensureCexWalletShape(w);
+  ensureManualWalletShape(w);
+  if(w.type==='manual') return manualAmountToBase(w);
+  if(w.type==='cex') return cexWalletTotal(w);
+  return visibleDexWalletTotal(w);
+}
 function accValue(acc){
   let v=0;
-  acc.wallets.forEach(w=>{
-    ensureCexWalletShape(w);
-    ensureManualWalletShape(w);
-    if(w.type==='manual'){v+=manualAmountToBase(w);return;}
-    if(w.type==='cex'){v+=cexWalletTotal(w);return;}
-    (w.nets||[]).forEach(n=>v+=n.bal*(PRICES[n.sym]||0));
-    (w.toks||[]).forEach(t=>v+=t.bal*(TPRICES[t.addr]??t.php??0));
+  (acc.wallets||[]).forEach(w=>{
+    if(w.hidden) return;
+    v+=walletValue(w);
   });
   return v;
 }
@@ -211,7 +218,7 @@ function render(){
     breakdownTotals.forEach(({acc,v})=>{
       const pct=grandTotal>0?(v/grandTotal*100):0,color=accColorMap.get(acc.id)||ACC_COLORS[0];
       bar.innerHTML+=`<div class="bk-seg" style="width:${pct}%;background:${color}"></div>`;
-      leg.innerHTML+=`<div class="bk-item"><div class="bk-dot" style="background:${color}"></div>${acc.name} ${pct.toFixed(PERCENT_DECIMALS)}%</div>`;
+      leg.innerHTML+=`<div class="bk-item"><div class="bk-dot" style="background:${color}"></div>${escHtml(acc.name)} ${pct.toFixed(PERCENT_DECIMALS)}%</div>`;
     });
   } else { bkWrap.style.display='none'; }
 
@@ -222,15 +229,16 @@ function render(){
     acc.wallets.forEach(w=>{
       ensureCexWalletShape(w);
       ensureManualWalletShape(w);
+      if(w.hidden) return;
       if(w.type==='manual'){ holdings++; return; }
       if(w.type==='cex'){ (w.toks||[]).forEach(()=>holdings++); return; }
-      (w.nets||[]).forEach(n=>{
+      (w.nets||[]).filter(n=>isWalletNetworkVisible(w,n.chain)).forEach(n=>{
         const val=n.bal*(PRICES[n.sym]||0); holdings++;
         if(!chainMap[n.chain])chainMap[n.chain]={sym:n.sym,totalBal:0,totalPhp:0,wId:w.id,addrs:[]};
         chainMap[n.chain].totalBal+=n.bal; chainMap[n.chain].totalPhp+=val;
         if(!chainMap[n.chain].addrs.includes(w.addr))chainMap[n.chain].addrs.push(w.addr);
       });
-      (w.toks||[]).forEach(t=>{
+      (w.toks||[]).filter(t=>isWalletNetworkVisible(w,t.chain)).forEach(t=>{
         const val=t.bal*(TPRICES[t.addr]??t.php??0); holdings++;
         if(!tokMap[t.chain])tokMap[t.chain]=[];
         tokMap[t.chain].push({t,wId:w.id,val,wAddr:w.addr});
@@ -296,7 +304,7 @@ function render(){
       const offlineBadge=isOfflineMode?` <span class="offline-badge">offline</span>`:'';
       walletAndChainRows+=`<div class="wrow">
         <div class="manual-ic">${walletChainIconHtml(isSol)}</div>
-        <div class="wrow-info"><div class="wrow-name">${walletDisplayName(w)}</div><div class="wrow-addr">${walletMetaLabel(w)}${offlineBadge}</div></div>
+        <div class="wrow-info"><div class="wrow-name">${escHtml(walletDisplayName(w))}</div><div class="wrow-addr">${escHtml(walletMetaLabel(w))}${offlineBadge}</div></div>
         <div class="tright"><div class="tphp-total">${fmt(dexPhp)}</div></div>
         ${w.scanning?`<div class="spin-sm"></div>`:''}
         <button class="dots-btn" onclick="toggleMenu(event,'${menuKey}')">${svg('ellipsis',14,'1.75')}</button>
@@ -347,8 +355,8 @@ function render(){
         walletAndChainRows+=`<div class="trow" data-drag-type="chain" data-drag-item="${ci}">
           <div class="drag-grip" onmousedown="gripDown(event,'chain',${acc.id},${ci})" ontouchstart="gripDown(event,'chain',${acc.id},${ci})">${svg('grip-vertical',14,'1.75')}</div>
           ${chainIconHtml(chainName)}
-          <div class="tinfo"><div class="tname">${chainName}<span class="chain-addr">${addrLabel}</span></div><div class="tsym">${fmtEach(nativePrice)}</div></div>
-          <div class="tright"><div class="tbal">${fmtUiNumber(c.totalBal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${c.sym}</div><div class="tphp-native">${fmt(c.totalPhp)}</div></div>
+          <div class="tinfo"><div class="tname">${escHtml(chainName)}<span class="chain-addr">${escHtml(addrLabel)}</span></div><div class="tsym">${fmtEach(nativePrice)}</div></div>
+          <div class="tright"><div class="tbal">${hideBalances?maskQtyText():fmtUiNumber(c.totalBal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${escHtml(c.sym)}</div><div class="tphp-native">${fmt(c.totalPhp)}</div></div>
           <button class="icon-btn" onclick="openTokModal(${acc.id},${c.wId},'${chainSafe}')">${svg('plus',11,'2')}</button>
         </div>`;
         
@@ -368,14 +376,14 @@ function render(){
               <div class="tok-corner"></div>
               ${tokenAvatarHtml(t.sym)}
               <div class="tinfo">
-                <div class="tname" style="font-size:12px">${t.sym}</div>
-                <div class="tsym">${t.name} | ${fmtEach(tokenPrice)}</div>
+                <div class="tname" style="font-size:12px">${escHtml(t.sym)}</div>
+                <div class="tsym">${escHtml(t.name)} | ${fmtEach(tokenPrice)}</div>
               </div>
               <div class="tright">
-                <div class="tbal">${fmtUiNumber(t.bal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${t.sym}</div>
+                <div class="tbal">${hideBalances?maskQtyText():fmtUiNumber(t.bal,TOKEN_DECIMALS,TOKEN_DECIMALS)} ${escHtml(t.sym)}</div>
                 <div class="${val>0?'tphp-erc':'tphp-dim'}">${val>0?fmt(val):'no price'}</div>
               </div>
-              <button class="tok-remove" onclick="removeTok(${acc.id},${wId},'${t.addr}','${t.chain}')">${svg('x',10,'1.75')}</button>
+              <button class="tok-remove" onclick="removeTok(${acc.id},${wId},'${escAttr(t.addr)}','${escAttr(t.chain)}')">${svg('x',10,'1.75')}</button>
             </div>
           </div>`;
         });
@@ -390,7 +398,7 @@ function render(){
       const offlineBadge=isOfflineMode?` <span class="offline-badge">offline</span>`:'';
       cexRows+=`<div class="wrow">
         ${cexWalletIconHtml(w.name)}
-        <div class="wrow-info"><div class="wrow-name">${walletDisplayName(w)}</div><div class="wrow-addr">${walletMetaLabel(w)}${offlineBadge}</div></div>
+        <div class="wrow-info"><div class="wrow-name">${escHtml(walletDisplayName(w))}</div><div class="wrow-addr">${escHtml(walletMetaLabel(w))}${offlineBadge}</div></div>
         <div class="tright"><div class="tphp-total">${fmt(total)}</div></div>
         <button class="dots-btn" onclick="toggleMenu(event,'${menuKey}')">${svg('ellipsis',14,'1.75')}</button>
         <div class="ctx-menu" id="menu-${menuKey}" style="display:none">
@@ -409,12 +417,12 @@ function render(){
           const price=cexTokenPrice(tok);
           const total=cexTokenTotal(tok);
           const sub=qty!==null
-            ? `${fmtQty(qty)} ${tok.sym} | ${price>0?`${fmt(price)} each`:'price unavailable'}`
+            ? `${fmtQty(qty)} ${escHtml(tok.sym)} | ${price>0?`${fmt(price)} each`:'price unavailable'}`
             : 'Legacy manual total';
           cexRows+=`<div class="cex-token-row" data-drag-type="cextoken_${w.id}" data-drag-item="${ti}">
             <div class="drag-grip" onmousedown="gripDown(event,'cextoken_${w.id}',${acc.id},${ti},${w.id})" ontouchstart="gripDown(event,'cextoken_${w.id}',${acc.id},${ti},${w.id})">${svg('grip-vertical',14,'1.75')}</div>
             ${tokenAvatarHtml(tok.sym)}
-            <div class="tinfo"><div class="cex-token-name">${tok.sym}<span class="chain-addr">${w.name}</span></div><div class="cex-token-sub">${sub}</div></div>
+            <div class="tinfo"><div class="cex-token-name">${escHtml(tok.sym)}<span class="chain-addr">${escHtml(w.name)}</span></div><div class="cex-token-sub">${sub}</div></div>
             <div class="manual-php">${fmt(total)}</div>
             <button class="icon-btn" onclick="openCexTokenValueModal(${acc.id},${w.id},${tok.id})">${svg('pencil',11,'1.75')}</button>
             <button class="tok-remove" onclick="removeCexTok(${acc.id},${w.id},${tok.id})">${svg('x',10,'1.75')}</button>
@@ -440,8 +448,8 @@ function render(){
         manualRows+=`<div class="manual-amount-row" data-drag-type="manual" data-drag-item="${mi}">
           <div class="drag-grip" onmousedown="gripDown(event,'manual',${acc.id},${mi})" ontouchstart="gripDown(event,'manual',${acc.id},${mi})">${svg('grip-vertical',14,'1.75')}</div>
           <div class="manual-ic">${svg(w.lucide||mCat.lucide||'folder',14)}</div>
-          <div class="manual-info"><div class="manual-label">${w.name}</div><div class="manual-cat">${mCat.label}</div></div>
-          <div class="manual-php">${moneySymbol()}${fmtUiNumber(manualDisplay,CURRENCY_DECIMALS,CURRENCY_DECIMALS)}</div>
+          <div class="manual-info"><div class="manual-label">${escHtml(w.name)}</div><div class="manual-cat">${escHtml(mCat.label)}</div></div>
+          <div class="manual-php">${hideBalances?maskMoneyText():(moneySymbol()+fmtUiNumber(manualDisplay,CURRENCY_DECIMALS,CURRENCY_DECIMALS))}</div>
           <button class="icon-btn" onclick="openManualValueModal(${acc.id},${w.id})">${svg('pencil',11,'1.75')}</button>
           <button class="wrow-del" onclick="removeWallet(${acc.id},${w.id})">${svg('x',11,'1.75')}</button>
         </div>`;
@@ -469,9 +477,9 @@ function render(){
       <div class="acard-head">
         <div class="drag-grip" onmousedown="gripDown(event,'account',null,${aidx})" ontouchstart="gripDown(event,'account',null,${aidx})">${svg('grip-vertical',14,'1.75')}</div>
         <div class="aname-wrap">
-          <span class="aname" id="aname-${acc.id}" onclick="startRename(${acc.id})" title="Click to rename">${acc.name}</span>
+          <span class="aname" id="aname-${acc.id}" onclick="startRename(${acc.id})" title="Click to rename">${escHtml(acc.name)}</span>
           <input class="aname-edit" id="aedit-${acc.id}" onblur="finishRename(${acc.id})" onkeydown="if(event.key==='Enter'||event.key==='Escape')finishRename(${acc.id})">
-          <span class="edit-hint" onclick="startRename(${acc.id})">\u270E</span>
+          <span class="edit-hint" onclick="startRename(${acc.id})">${svg('pencil',11,'1.75')}</span>
           <span class="apct-badge" style="border-color:${accColor}22;color:${accColor}">${pctOfTotal.toFixed(PERCENT_DECIMALS)}%</span>
         </div>
         <div class="ahead-right">
@@ -492,10 +500,11 @@ function render(){
     list.appendChild(cardEl);
   });
 
-  document.getElementById('m-total').textContent=fmtUiNumber(phpToDisplay(grandTotal),CURRENCY_DECIMALS,CURRENCY_DECIMALS);
+  document.getElementById('m-total').textContent=hideBalances?'•••••':fmtUiNumber(phpToDisplay(grandTotal),CURRENCY_DECIMALS,CURRENCY_DECIMALS);
   const curEl=document.querySelector('.sum-total .cur');
   if(curEl) curEl.textContent=moneySymbol();
   updateCurrencyDropdownUi();
+  updatePrivacyButtonUi();
   const pct=goalAmount>0?Math.min(grandTotal/goalAmount*100,100):0;
   document.getElementById('goal-label').textContent=`Goal ${fmtGoal()}`;
   document.getElementById('goal-pct').textContent=pct.toFixed(PERCENT_DECIMALS)+'%';
@@ -533,10 +542,10 @@ function openVisibilityModal(accId){
   
   acc.wallets.forEach(w=>{
     const isHidden=w.hidden||false;
-    const walletValue=accValue({wallets:[w]});
+    const wVal=walletValue(w);
     const label=walletDisplayName(w);
     const sub=walletMetaLabel(w);
-    const valueStr=fmt(walletValue);
+    const valueStr=fmt(wVal);
     
     const rowEl=document.createElement('div');
     rowEl.className='visibility-item';
@@ -546,8 +555,8 @@ function openVisibilityModal(accId){
         <span class="checkbox-mark"></span>
       </label>
       <div class="visibility-info">
-        <div class="visibility-label">${label}</div>
-        <div class="visibility-sub">${sub}</div>
+        <div class="visibility-label">${escHtml(label)}</div>
+        <div class="visibility-sub">${escHtml(sub)}</div>
       </div>
       <div class="visibility-value">${valueStr}</div>
     `;
@@ -568,7 +577,7 @@ function toggleWalletVisibility(accId,walletId,isVisible){
   const w=acc?.wallets.find(x=>x.id===walletId);
   if(!acc || !w) return;
   
-  w.hidden=!isVisible;
+  withCashflowTracking(()=>{ w.hidden=!isVisible; });
   save();
 }
 
@@ -627,7 +636,7 @@ function openNetworkVisibilityModal(accId,walletId){
 
       const info=document.createElement('div');
       info.className='visibility-info';
-      info.innerHTML=`<div class="visibility-label">${chainName}</div><div class="visibility-sub">Native + tokens</div>`;
+      info.innerHTML=`<div class="visibility-label">${escHtml(chainName)}</div><div class="visibility-sub">Native + tokens</div>`;
 
       const value=document.createElement('div');
       value.className='visibility-value';
@@ -658,9 +667,11 @@ function toggleWalletNetworkVisibility(accId,walletId,networkName,isVisible){
   const key=String(networkName||'').trim();
   if(!key) return;
 
-  const set=new Set(w.hiddenNetworks||[]);
-  if(isVisible) set.delete(key);
-  else set.add(key);
-  w.hiddenNetworks=[...set];
+  withCashflowTracking(()=>{
+    const set=new Set(w.hiddenNetworks||[]);
+    if(isVisible) set.delete(key);
+    else set.add(key);
+    w.hiddenNetworks=[...set];
+  });
   save();
 }

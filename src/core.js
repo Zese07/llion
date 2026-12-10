@@ -49,6 +49,8 @@ const ICONS={
   'refresh-cw':`<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/>`,
   'info':`<circle cx="12" cy="12" r="9"/><path d="M12 8l.01 0"/><path d="M11 12l1 0l0 4l1 0"/>`,
   'pencil':`<path d="M4 20l4.5 -1l9.5 -9.5a2.121 2.121 0 0 0 -3 -3l-9.5 9.5l-1 4.5"/><path d="M13.5 6.5l3 3"/>`,
+  'eye':`<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/>`,
+  'eye-off':`<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/>`,
 };
 function svg(n,s=14,sw='1.75'){
   const p=ICONS[n]||ICONS['folder'];
@@ -67,8 +69,9 @@ function chainIconUrl(chainName){
   return slug?`https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/${slug}/info/logo.png`:null;
 }
 function escAttr(s){
-  return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/'/g,'&#39;');
+  return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/'/g,'&#39;');
 }
+function escHtml(s){ return escAttr(s); }
 
 function imgWithFallback(url, fallbackHtml, style){
   return `<img src="${url}" alt="" style="${style}" onerror="this.outerHTML='${escAttr(fallbackHtml)}'">`;
@@ -173,8 +176,30 @@ const USD_MAIN_DEFAULTS_KEY='llion_usd_main_defaults_v1';
 const PNL_ACCOUNT_HISTORY_KEY='llion_pnl_account_history';
 const PNL_LAST_CHANGE_BASE_KEY='llion_pnl_last_change_base';
 const PNL_DAY_OPEN_ACCOUNT_HISTORY_KEY='llion_pnl_day_open_account_history';
+const PNL_CASHFLOW_HISTORY_KEY='llion_pnl_cashflow_history';
+const PNL_ACCOUNT_CASHFLOW_HISTORY_KEY='llion_pnl_account_cashflow_history';
+const HIDE_BALANCES_KEY='llion_hide_balances';
+const LAST_BACKUP_AT_KEY='llion_last_backup_at';
 
 let accounts = JSON.parse(localStorage.getItem('llion_accounts') || '[]');
+let hideBalances = localStorage.getItem(HIDE_BALANCES_KEY) === '1';
+let lastBackupAt = parseFloat(localStorage.getItem(LAST_BACKUP_AT_KEY) || '0') || 0;
+let pnlCashflowHistory = (()=>{
+  try{
+    const parsed=JSON.parse(localStorage.getItem(PNL_CASHFLOW_HISTORY_KEY) || '{}');
+    return parsed && typeof parsed==='object' ? parsed : {};
+  }catch{
+    return {};
+  }
+})();
+let pnlAccountCashflowHistory = (()=>{
+  try{
+    const parsed=JSON.parse(localStorage.getItem(PNL_ACCOUNT_CASHFLOW_HISTORY_KEY) || '{}');
+    return parsed && typeof parsed==='object' ? parsed : {};
+  }catch{
+    return {};
+  }
+})();
 let goalAmount = (()=>{
   const saved=parseFloat(localStorage.getItem('llion_goal') || '');
   return Number.isFinite(saved) && saved>0 ? saved : GOAL_DEFAULT_USD;
@@ -398,6 +423,24 @@ function persistPriceSnapshots(){
 function setOfflineMode(flag){
   isOfflineMode=!!flag;
 }
+function updatePrivacyButtonUi(){
+  const btn=document.getElementById('privacy-btn');
+  const ic=document.getElementById('privacy-ic');
+  if(btn){
+    btn.classList.toggle('active',hideBalances);
+    btn.setAttribute('aria-label',hideBalances?'Show balances':'Hide balances');
+    btn.title=hideBalances?'Show balances':'Hide balances';
+  }
+  if(ic) ic.innerHTML=svg(hideBalances?'eye-off':'eye',14,'1.75');
+}
+function toggleHideBalances(){
+  hideBalances=!hideBalances;
+  localStorage.setItem(HIDE_BALANCES_KEY,hideBalances?'1':'0');
+  updatePrivacyButtonUi();
+  render();
+}
+function maskMoneyText(){ return `${moneySymbol()}•••••`; }
+function maskQtyText(){ return '•••••'; }
 function fmtUiNumber(v,min=0,max=CURRENCY_DECIMALS){
   const n=num(v);
   const x=n===null?0:n;
@@ -407,7 +450,7 @@ function fmtUiInput(v,decimals=CURRENCY_DECIMALS){
   const n=num(v);
   return (n===null?0:n).toFixed(decimals);
 }
-function fmtQty(n){ return fmtUiNumber(n,TOKEN_DECIMALS,TOKEN_DECIMALS); }
+function fmtQty(n){ return hideBalances ? maskQtyText() : fmtUiNumber(n,TOKEN_DECIMALS,TOKEN_DECIMALS); }
 function moneySymbol(){ return displayCurrency==='PHP' ? '\u20B1' : '$'; }
 function compactMoneyValue(v){
   const n=num(v);

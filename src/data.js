@@ -152,9 +152,7 @@ function ensureManualWalletShape(wallet){
   }
   wallet.amountCurrency=currency;
   wallet.amountValue=amountValue;
-  if(!hasStoredBase){
-    wallet.amount=currencyToBase(amountValue,currency);
-  }
+  wallet.amount=currencyToBase(amountValue,currency);
   return wallet;
 }
 
@@ -184,6 +182,10 @@ function visibleDexWalletTotal(wallet){
 
 function manualAmountToBase(wallet){
   ensureManualWalletShape(wallet);
+  const val=num(wallet.amountValue);
+  if(val!==null && val>=0 && (wallet.amountCurrency==='USD' || wallet.amountCurrency==='PHP')){
+    return currencyToBase(val,wallet.amountCurrency);
+  }
   return num(wallet.amount)||0;
 }
 
@@ -294,6 +296,71 @@ function snapshotsEqual(a,b){
   }
   return true;
 }
+function cashflowAtKey(targetKey){
+  const keys=Object.keys(pnlCashflowHistory||{}).sort();
+  const k=latestSnapshotKeyOnOrBefore(keys,targetKey);
+  if(!k) return 0;
+  return num(pnlCashflowHistory[k])||0;
+}
+function currentCumulativeCashflow(){
+  return cashflowAtKey(localDateKey());
+}
+function accountCashflowAtKey(targetKey){
+  const keys=Object.keys(pnlAccountCashflowHistory||{}).sort();
+  const k=latestSnapshotKeyOnOrBefore(keys,targetKey);
+  if(!k) return {};
+  const snap=pnlAccountCashflowHistory[k];
+  return snap && typeof snap==='object' ? snap : {};
+}
+function withCashflowTracking(fn){
+  const beforeTotal=currentPortfolioTotal();
+  const beforeByAcc=accountSnapshotForPnl();
+  const res=fn();
+  applyCashflowDelta(beforeTotal,beforeByAcc);
+  return res;
+}
+async function withCashflowTrackingAsync(fn){
+  const beforeTotal=currentPortfolioTotal();
+  const beforeByAcc=accountSnapshotForPnl();
+  const res=await fn();
+  applyCashflowDelta(beforeTotal,beforeByAcc);
+  return res;
+}
+function applyCashflowDelta(beforeTotal,beforeByAcc){
+  const afterTotal=currentPortfolioTotal();
+  const afterByAcc=accountSnapshotForPnl();
+  const deltaTotal=afterTotal-beforeTotal;
+  const today=localDateKey();
+  let changed=false;
+
+  if(Math.abs(deltaTotal)>1e-9){
+    const prevCf=cashflowAtKey(today);
+    pnlCashflowHistory[today]=prevCf+deltaTotal;
+    localStorage.setItem(PNL_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlCashflowHistory));
+    changed=true;
+  }
+
+  const ids=new Set([...Object.keys(beforeByAcc),...Object.keys(afterByAcc)]);
+  const prevAccCf={...accountCashflowAtKey(today)};
+  let accChanged=false;
+  ids.forEach(id=>{
+    const d=(num(afterByAcc[id])||0)-(num(beforeByAcc[id])||0);
+    if(Math.abs(d)>1e-9){
+      prevAccCf[id]=(num(prevAccCf[id])||0)+d;
+      accChanged=true;
+    }
+  });
+  if(accChanged){
+    pnlAccountCashflowHistory[today]=prevAccCf;
+    localStorage.setItem(PNL_ACCOUNT_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlAccountCashflowHistory));
+    changed=true;
+  }
+
+  if(changed){
+    pnlLastChangeBase=afterByAcc;
+    localStorage.setItem(PNL_LAST_CHANGE_BASE_KEY,JSON.stringify(pnlLastChangeBase));
+  }
+}
 function recordPnlPoint(total){
   const today=localDateKey();
   const nextAccountSnap=accountSnapshotForPnl();
@@ -325,12 +392,16 @@ function recordPnlPoint(total){
         delete pnlHistory[k];
         delete pnlAccountHistory[k];
         delete pnlDayOpenAccountHistory[k];
+        delete pnlCashflowHistory[k];
+        delete pnlAccountCashflowHistory[k];
       }
     }
   }
   localStorage.setItem('llion_pnl_history',JSON.stringify(pnlHistory));
   localStorage.setItem(PNL_ACCOUNT_HISTORY_KEY,JSON.stringify(pnlAccountHistory));
   localStorage.setItem(PNL_DAY_OPEN_ACCOUNT_HISTORY_KEY,JSON.stringify(pnlDayOpenAccountHistory));
+  localStorage.setItem(PNL_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlCashflowHistory));
+  localStorage.setItem(PNL_ACCOUNT_CASHFLOW_HISTORY_KEY,JSON.stringify(pnlAccountCashflowHistory));
 }
 function baselineForPeriod(targetKey,currentKey,sortedKeys){
   const keys=sortedKeys||Object.keys(pnlHistory).sort();
@@ -387,14 +458,18 @@ function snapshotValueForKeyOrZero(key){
   const v=num(pnlHistory[key]);
   return v===null ? 0 : v;
 }
-function buildDailyPnlPoints(dayCount){
+function buildDailyPnlPoints(dayCount,sortedKeys){
+  const keys=sortedKeys||Object.keys(pnlHistory).sort();
   const pts=[];
   for(let back=dayCount-1;back>=0;back--){
     const d=new Date();
     d.setHours(0,0,0,0);
     d.setDate(d.getDate()-back);
     const key=localDateKey(d);
-    pts.push({label:fmtDateKey(key),key,value:snapshotValueForKeyOrZero(key)});
+    const snapKey=Object.prototype.hasOwnProperty.call(pnlHistory,key)
+      ? key
+      : latestSnapshotKeyOnOrBefore(keys,key);
+    pts.push({label:fmtDateKey(key),key,value:snapKey ? snapshotValueForKeyOrZero(snapKey) : 0});
   }
   return pts;
 }
@@ -402,7 +477,7 @@ function buildWeeklyPnlPoints(sortedKeys){
   const keys=sortedKeys||Object.keys(pnlHistory).sort();
   const ranges=weeklyBucketRanges();
   return ranges.map(r=>{
-    const snapKey=latestSnapshotInRange(keys,r.startKey,r.endKey);
+    const snapKey=latestSnapshotInRange(keys,r.startKey,r.endKey) || latestSnapshotKeyOnOrBefore(keys,r.endKey);
     return {
       label:fmtDateKey(r.endKey),
       key:snapKey||r.endKey,
@@ -433,7 +508,7 @@ function buildMonthlyPnlPoints(sortedKeys){
       ? new Date(now.getFullYear(),now.getMonth(),now.getDate())
       : new Date(d.getFullYear(),d.getMonth()+1,0);
     const endKey=localDateKey(endDate);
-    const snapKey=latestSnapshotInRange(keys,startKey,endKey);
+    const snapKey=latestSnapshotInRange(keys,startKey,endKey) || latestSnapshotKeyOnOrBefore(keys,endKey);
     pts.push({
       label:d.toLocaleDateString([], {month:'short',year:'2-digit'}),
       key:snapKey||endKey,
@@ -453,15 +528,21 @@ function pnlFromPoints(current,points){
 function pnlFromBaseline(current,baselineMeta){
   const base=num(baselineMeta?.value);
   if(base===null) return {hasBase:false,value:0,pct:0,pctNa:false};
-  const value=current-base;
-  if(base===0) return {hasBase:true,value,pct:0,pctNa:true};
-  return {hasBase:true,value,pct:(value/base*100),pctNa:false};
+  const baseCf=baselineMeta?.key ? cashflowAtKey(baselineMeta.key) : 0;
+  const netCashflow=currentCumulativeCashflow()-baseCf;
+  const value=(current-base)-netCashflow;
+  const denom=base+netCashflow;
+  if(denom<=0){
+    if(base===0) return {hasBase:true,value,pct:0,pctNa:true};
+    return {hasBase:true,value,pct:(value/base*100),pctNa:false};
+  }
+  return {hasBase:true,value,pct:(value/denom*100),pctNa:false};
 }
 function periodPoints(days,sortedKeys){
-  if(days===7) return buildDailyPnlPoints(7);
+  if(days===7) return buildDailyPnlPoints(7,sortedKeys);
   if(days===31) return buildWeeklyPnlPoints(sortedKeys);
   if(days===365) return buildMonthlyPnlPoints(sortedKeys);
-  if(days===1) return buildDailyPnlPoints(2);
+  if(days===1) return buildDailyPnlPoints(2,sortedKeys);
   return [];
 }
 function firstNonZeroBaselineFromPoints(points){
@@ -574,7 +655,7 @@ function accountImpactBaseKey(startKey,endKey){
   }
   return null;
 }
-function accountImpactBetweenSnapshots(prevSnap,curSnap){
+function accountImpactBetweenSnapshots(prevSnap,curSnap,prevCfSnap=null,curCfSnap=null){
   if(!curSnap || !prevSnap || typeof curSnap!=='object' || typeof prevSnap!=='object') return [];
 
   const ids=new Set([...Object.keys(curSnap),...Object.keys(prevSnap)]);
@@ -582,7 +663,9 @@ function accountImpactBetweenSnapshots(prevSnap,curSnap){
   ids.forEach(id=>{
     const curr=num(curSnap[id]);
     const prev=num(prevSnap[id]);
-    const delta=(curr===null?0:curr)-(prev===null?0:prev);
+    const cfCur=curCfSnap ? (num(curCfSnap[id])||0) : 0;
+    const cfPrev=prevCfSnap ? (num(prevCfSnap[id])||0) : 0;
+    const delta=((curr===null?0:curr)-(prev===null?0:prev))-(cfCur-cfPrev);
     if(Math.abs(delta)>1e-9) deltas.push({id,delta});
   });
   if(!deltas.length) return [];
@@ -605,12 +688,14 @@ function accountImpactForRange(startKey,endKey,sortedKeys){
 
   const curSnap=accountSnapshotForPnl();
   const todayKey=localDateKey();
+  const curCfSnap=accountCashflowAtKey(todayKey);
   if(fromKey===todayKey){
     const dayOpen=pnlDayOpenAccountHistory[todayKey];
-    if(dayOpen && typeof dayOpen==='object') return accountImpactBetweenSnapshots(dayOpen,curSnap);
+    if(dayOpen && typeof dayOpen==='object') return accountImpactBetweenSnapshots(dayOpen,curSnap,curCfSnap,curCfSnap);
   }
   const prevSnap=pnlAccountHistory[fromKey];
-  return accountImpactBetweenSnapshots(prevSnap,curSnap);
+  const prevCfSnap=accountCashflowAtKey(fromKey);
+  return accountImpactBetweenSnapshots(prevSnap,curSnap,prevCfSnap,curCfSnap);
 }
 function periodImpactsForDisplay(days,baseline,sortedKeys){
   const todayKey=localDateKey();
@@ -650,7 +735,7 @@ function renderPnlImpact(impacts){
   const rows=sorted.map(item=>{
     const sign=item.delta>=0?'+':'-';
     const tone=item.delta>0?'pos':item.delta<0?'neg':'neu';
-    return `<div class="pnl-impact-row"><span class="pnl-impact-name">${item.name}</span><span class="pnl-impact-pct ${tone}">${sign}${fmt(Math.abs(item.delta))}</span></div>`;
+    return `<div class="pnl-impact-row"><span class="pnl-impact-name">${escHtml(item.name)}</span><span class="pnl-impact-pct ${tone}">${sign}${fmt(Math.abs(item.delta))}</span></div>`;
   });
 
   const maxVisibleRows=4;
@@ -790,14 +875,14 @@ function renderPnlChart(points){
     return {
       value,
       y,
-      label:fmtCompactMoney(value),
+      label:hideBalances ? '•••••' : fmtCompactMoney(value),
     };
   });
   const selectedIndex=pnlChartSelectedIndex>=0 && pnlChartSelectedIndex<vals.length ? pnlChartSelectedIndex : -1;
   const selectedValue=selectedIndex>=0 ? vals[selectedIndex] : null;
   const selectedX=selectedIndex>=0 ? xAt(selectedIndex) : null;
   const selectedY=selectedIndex>=0 ? yAt(selectedValue) : null;
-  const selectedLabel=selectedIndex>=0 ? `${moneySymbol()}${fmtUiNumber(selectedValue,CURRENCY_DECIMALS,CURRENCY_DECIMALS)}` : '';
+  const selectedLabel=selectedIndex>=0 ? (hideBalances ? maskMoneyText() : `${moneySymbol()}${fmtUiNumber(selectedValue,CURRENCY_DECIMALS,CURRENCY_DECIMALS)}`) : '';
   const bubbleX=selectedIndex>=0 ? Math.min(width-18-60, Math.max(4, selectedX-30)) : 0;
   const bubbleY=selectedIndex>=0 ? Math.max(6, selectedY-30) : 0;
   svg.innerHTML=`
@@ -842,7 +927,7 @@ function renderPnlSeries(points){
     wrap.innerHTML='<div class="pnl-series-empty">No snapshots yet. Refresh to start tracking.</div>';
     return;
   }
-  const rows=[...points].reverse().slice(0,18).map(p=>`<div class="pnl-series-row"><span class="pnl-series-date">${p.label}</span><span class="pnl-series-val ${pnlTone(p.value)}">${fmt(p.value)}</span></div>`).join('');
+  const rows=[...points].reverse().slice(0,18).map(p=>`<div class="pnl-series-row"><span class="pnl-series-date">${escHtml(p.label)}</span><span class="pnl-series-val ${pnlTone(p.value)}">${fmt(p.value)}</span></div>`).join('');
   wrap.innerHTML=rows;
 }
 
@@ -1095,8 +1180,8 @@ async function scanNative(w,cb){
       success++;
     }catch{}
     if(cb)cb(c.name);
-    if(bal!==null && bal>0.000001){
-      nextNets.push({chain:c.name,sym:c.sym,bal});
+    if(bal!==null){
+      if(bal>0.000001) nextNets.push({chain:c.name,sym:c.sym,bal});
     } else if(prevMap[c.name]){
       nextNets.push(prevMap[c.name]);
     }
@@ -1116,11 +1201,7 @@ async function fetchTokBals(w){
       return;
     }
     success++;
-    // Same rule as everywhere else: only overwrite when we got a real positive
-    // balance back. A fetched zero keeps the last known value instead of
-    // wiping it out - it only updates once the RPC actually reports something.
-    if(bal>0) t.bal=bal;
-    else if(num(t.bal)===null) t.bal=0;
+    t.bal=bal;
   }));
   return success>0;
 }
